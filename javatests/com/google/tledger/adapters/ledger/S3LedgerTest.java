@@ -28,6 +28,7 @@ import com.google.tledger.domain.metric.Metrics;
 import com.google.tledger.domain.metric.Status;
 import com.google.tledger.domain.model.Entry;
 import com.google.tledger.domain.ports.LedgerException;
+import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import org.junit.Before;
@@ -37,6 +38,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 import software.amazon.awssdk.core.ResponseBytes;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.core.sync.ResponseTransformer;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -85,7 +87,9 @@ public class S3LedgerTest {
     PutObjectRequest capturedRequest = putReqCaptor.getValue();
     assertThat(capturedRequest.bucket()).isEqualTo(BUCKET_NAME);
     assertThat(capturedRequest.key()).isEqualTo(NAME);
+    assertThat(capturedRequest.contentType()).isEqualTo("application/json");
     assertThat(capturedRequest.checksumAlgorithm()).isEqualTo(ChecksumAlgorithm.SHA256);
+    assertThat(capturedRequest.ifNoneMatch()).isEqualTo("*");
 
     String actualContent =
         new String(
@@ -150,9 +154,80 @@ public class S3LedgerTest {
   @Test
   public void write_s3Exceptions() {
     when(s3Client.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
-        .thenThrow(S3Exception.builder().message("test error").build());
+        .thenThrow(
+            S3Exception.builder()
+                .statusCode(HttpURLConnection.HTTP_INTERNAL_ERROR)
+                .message("test error")
+                .build());
 
-    org.junit.Assert.assertThrows(LedgerException.class, () -> s3Ledger.write(TEST_ENTRY, NAME));
+    LedgerException exception =
+        org.junit.Assert.assertThrows(
+            LedgerException.class, () -> s3Ledger.write(TEST_ENTRY, NAME));
+
+    assertThat(exception)
+        .hasMessageThat()
+        .isEqualTo("Failed to write to the ledger for key: " + NAME);
+    assertThat(exception).hasCauseThat().isInstanceOf(S3Exception.class);
+    verify(metrics).incrementLedgerWrites(Status.FAILURE);
+  }
+
+  @Test
+  public void write_sdkClientException_throwsLedgerExceptionAndRecordsFailure() {
+    when(s3Client.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
+        .thenThrow(SdkClientException.builder().message("network error").build());
+
+    LedgerException exception =
+        org.junit.Assert.assertThrows(
+            LedgerException.class, () -> s3Ledger.write(TEST_ENTRY, NAME));
+
+    assertThat(exception)
+        .hasMessageThat()
+        .isEqualTo("Failed to write to the ledger for key: " + NAME);
+    assertThat(exception).hasCauseThat().isInstanceOf(SdkClientException.class);
+    verify(metrics).incrementLedgerWrites(Status.FAILURE);
+  }
+
+  @Test
+  public void write_preconditionFailed_throwsLedgerExceptionAndRecordsFailure() {
+    when(s3Client.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
+        .thenThrow(
+            S3Exception.builder()
+                .statusCode(HttpURLConnection.HTTP_PRECON_FAILED)
+                .message("At least one of the pre-conditions you specified did not hold")
+                .build());
+
+    LedgerException exception =
+        org.junit.Assert.assertThrows(
+            LedgerException.class, () -> s3Ledger.write(TEST_ENTRY, NAME));
+
+    assertThat(exception)
+        .hasMessageThat()
+        .isEqualTo("Conditional write failed due to key conflict for key: " + NAME);
+    assertThat(exception).hasCauseThat().isInstanceOf(S3Exception.class);
+    assertThat(((S3Exception) exception.getCause()).statusCode())
+        .isEqualTo(HttpURLConnection.HTTP_PRECON_FAILED);
+    verify(metrics).incrementLedgerWrites(Status.FAILURE);
+  }
+
+  @Test
+  public void write_conflict_throwsLedgerExceptionAndRecordsFailure() {
+    when(s3Client.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
+        .thenThrow(
+            S3Exception.builder()
+                .statusCode(HttpURLConnection.HTTP_CONFLICT)
+                .message("A conflicting operation occurred")
+                .build());
+
+    LedgerException exception =
+        org.junit.Assert.assertThrows(
+            LedgerException.class, () -> s3Ledger.write(TEST_ENTRY, NAME));
+
+    assertThat(exception)
+        .hasMessageThat()
+        .isEqualTo("Conditional write failed due to key conflict for key: " + NAME);
+    assertThat(exception).hasCauseThat().isInstanceOf(S3Exception.class);
+    assertThat(((S3Exception) exception.getCause()).statusCode())
+        .isEqualTo(HttpURLConnection.HTTP_CONFLICT);
     verify(metrics).incrementLedgerWrites(Status.FAILURE);
   }
 }

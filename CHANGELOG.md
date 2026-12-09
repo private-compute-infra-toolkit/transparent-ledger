@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## 0.11.0 (2026-12-09)
+
+
+### Dependencies
+
+* **deps:** Upgrade Logback, AWS SDK, drop gcloud
+
+
+### Bug Fixes
+
+* enforce S3 conditional writes to prevent ledger overwrites
+
 ## 0.10.0 (2026-11-10)
 
 

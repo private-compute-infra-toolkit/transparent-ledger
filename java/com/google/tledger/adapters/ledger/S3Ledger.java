@@ -27,6 +27,7 @@ import com.google.tledger.domain.model.Entry;
 import com.google.tledger.domain.ports.Ledger;
 import com.google.tledger.domain.ports.LedgerException;
 import jakarta.inject.Inject;
+import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -71,6 +72,7 @@ public class S3Ledger implements Ledger {
             .key(name)
             .contentType("application/json")
             .checksumAlgorithm(ChecksumAlgorithm.SHA256)
+            .ifNoneMatch("*")
             .build();
 
     String jsonEntry;
@@ -82,7 +84,18 @@ public class S3Ledger implements Ledger {
       metrics.incrementLedgerWrites(Status.FAILURE);
       throw new IllegalStateException(
           "The Entry proto object should never contain unknown Any types!", e);
-    } catch (SdkClientException | S3Exception e) {
+    } catch (S3Exception e) {
+      metrics.incrementLedgerWrites(Status.FAILURE);
+      if (e.statusCode() == HttpURLConnection.HTTP_PRECON_FAILED
+          || e.statusCode() == HttpURLConnection.HTTP_CONFLICT) {
+        logger.atWarning().withCause(e).log(
+            "Rejected conditional write due to existing or conflicting ledger entry for key: %s",
+            name);
+        throw new LedgerException(
+            "Conditional write failed due to key conflict for key: " + name, e);
+      }
+      throw new LedgerException("Failed to write to the ledger for key: " + name, e);
+    } catch (SdkClientException e) {
       metrics.incrementLedgerWrites(Status.FAILURE);
       throw new LedgerException("Failed to write to the ledger for key: " + name, e);
     }
